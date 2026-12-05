@@ -17,7 +17,7 @@
 (function () {
   "use strict";
 
-  var VERSION = "0.1.5";
+  var VERSION = "0.1.6";
   var ENABLED_KEY = "zcp.enabled";
   var DEBUG_KEY = "zcp.debug";
   var ZH = /^zh/i.test(navigator.language || "");
@@ -48,6 +48,11 @@
     // Set when the panel opens so the main process re-reads provider config;
     // cleared once a fresh list arrives.
     modelsDirty: false,
+    // Most recent dismissed suggestion, restorable locally (Alt+Z or the
+    // "restore" chip) without asking the model again.
+    recall: null,
+    recallTimer: 0,
+    lastRect: null,
   };
 
   var els = {};
@@ -227,6 +232,37 @@
       "transition:opacity .12s ease",
     ].join(";");
 
+    els.recall = document.createElement("button");
+    els.recall.id = "zcp-recall";
+    els.recall.type = "button";
+    els.recall.textContent = t("\u21ba \u6062\u590d", "\u21ba Restore");
+    els.recall.title = t(
+      "\u6062\u590d\u521a\u624d\u5ffd\u7565\u7684\u5efa\u8bae\uff08Alt+Z\uff09",
+      "Restore the dismissed suggestion (Alt+Z)"
+    );
+    els.recall.style.cssText = [
+      "position:fixed",
+      "z-index:2147483001",
+      "display:none",
+      "font:11px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif",
+      "color:var(--color-text-ghost,#9ca3af)",
+      "background:color-mix(in srgb, var(--color-background,#808080) 82%, transparent)",
+      "border:1px solid color-mix(in srgb, var(--color-border,#808080) 55%, transparent)",
+      "padding:1px 6px",
+      "border-radius:5px",
+      "cursor:pointer",
+      "user-select:none",
+    ].join(";");
+    els.recall.addEventListener(
+      "click",
+      function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        restoreSuggestion();
+      },
+      { signal: signal }
+    );
+
     els.button = document.createElement("button");
     els.button.id = "zcp-settings-button";
     els.button.type = "button";
@@ -357,6 +393,7 @@
 
     document.body.appendChild(els.ghost);
     document.body.appendChild(els.hint);
+    document.body.appendChild(els.recall);
     document.body.appendChild(els.button);
     document.body.appendChild(els.panel);
 
@@ -646,6 +683,14 @@
     var padTop = parseFloat(cs.paddingTop || "0") || 0;
     var padBottom = parseFloat(cs.paddingBottom || "0") || 0;
 
+    state.lastRect = {
+      right: rect.right,
+      bottom: rect.bottom,
+      padRight: padRight,
+      padBottom: padBottom,
+    };
+    positionRecall();
+
     els.ghost.textContent = state.text;
     els.ghost.style.left = rect.left + padLeft + "px";
     els.ghost.style.top = rect.top + padTop + "px";
@@ -681,6 +726,72 @@
     els.hint.style.top = Math.max(4, rect.bottom - padBottom - 20) + "px";
   }
 
+  // Dismissals that keep the suggestion restorable.  Accepting it (Tab) or
+  // switching sessions does not: the text is already in the composer, or the
+  // suggestion belongs to another conversation.
+  var RECALL_REASONS = { escape: 1, typing: 1, input: 1, composition: 1 };
+
+  function stashSuggestion() {
+    if (!state.text) return;
+    state.recall = {
+      text: state.text,
+      sessionId: state.sessionId,
+      messageId: state.messageId,
+      model: state.model,
+      latencyMs: state.latencyMs,
+      at: Date.now(),
+    };
+    showRecall();
+  }
+
+  function showRecall() {
+    if (!els.recall || !state.recall) return;
+    els.recall.style.display = "block";
+    positionRecall();
+    if (state.recallTimer) clearTimeout(state.recallTimer);
+    state.recallTimer = setTimeout(function () {
+      state.recallTimer = 0;
+      hideRecall();
+    }, 30000);
+  }
+
+  function hideRecall() {
+    if (state.recallTimer) {
+      clearTimeout(state.recallTimer);
+      state.recallTimer = 0;
+    }
+    if (els.recall) els.recall.style.display = "none";
+  }
+
+  function positionRecall() {
+    if (!els.recall || els.recall.style.display === "none") return;
+    var r = state.lastRect;
+    if (!r) return;
+    var width = els.recall.offsetWidth || 56;
+    els.recall.style.left = Math.max(4, r.right - r.padRight - width) + "px";
+    els.recall.style.top = Math.max(4, r.bottom - r.padBottom - 20) + "px";
+  }
+
+  function restoreSuggestion() {
+    var recall = state.recall;
+    if (!recall || !recall.text) return false;
+    if (recall.sessionId && state.sessionId && recall.sessionId !== state.sessionId) {
+      state.recall = null;
+      hideRecall();
+      return false;
+    }
+    var editor = findEditor();
+    if (!editor || !isVisible(editor) || !isEditorEmpty(editor)) return false;
+    state.text = recall.text;
+    state.messageId = recall.messageId || "";
+    state.model = recall.model || "";
+    state.latencyMs = recall.latencyMs || 0;
+    hideRecall();
+    render();
+    log("suggestion restored", recall.text.length);
+    return true;
+  }
+
   function placeholderColor(editor) {
     try {
       var ph = findPlaceholder(editor);
@@ -699,6 +810,13 @@
 
   function clearSuggestion(reason) {
     if (state.text || state.placeholderEl) log("clear:", reason || "");
+    if (RECALL_REASONS[reason]) {
+      stashSuggestion();
+    } else {
+      // Accept, session switch, disable: the cached text is no longer usable.
+      state.recall = null;
+      hideRecall();
+    }
     state.text = "";
     state.messageId = "";
     state.model = "";
@@ -718,6 +836,9 @@
       return;
     }
     ensureUI();
+    // A fresh suggestion supersedes anything still restorable.
+    state.recall = null;
+    hideRecall();
     state.text = text;
     state.sessionId = payload.sessionId || state.sessionId || "";
     state.messageId = payload.messageId || "";
@@ -794,6 +915,15 @@
       return;
     }
 
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === "z" || event.key === "Z")) {
+      if (restoreSuggestion()) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (typeof event.stopImmediatePropagation === "function") event.stopImmediatePropagation();
+      }
+      return;
+    }
+
     if (!state.text) return;
     var focused = isEditorFocused(editor);
 
@@ -851,10 +981,12 @@
     } catch (e) {}
     if (renderTimer) clearTimeout(renderTimer);
     if (state.followTimer) clearInterval(state.followTimer);
+    if (state.recallTimer) clearTimeout(state.recallTimer);
+    state.recall = null;
     restorePlaceholder();
     var editor = findEditor();
     restoreEditorHeight(editor);
-    ["ghost", "hint", "button", "panel", "live"].forEach(function (key) {
+    ["ghost", "hint", "recall", "button", "panel", "live"].forEach(function (key) {
       var el = els[key];
       if (el && el.parentNode) el.parentNode.removeChild(el);
     });

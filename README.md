@@ -1,6 +1,6 @@
 # ZCode Composer Predictions
 
-在 ZCode 桌面客户端的输入框里显示“下一句建议”：一轮回复结束后，如果草稿为空，输入框里会出现灰色提示；按 **Tab** 接受，按 **Esc** 忽略。思路参照 DSH 的 [`dsh-plugin-composer-predictions`](https://github.com/boshihaihai/dsh-plugin-composer-predictions)，但 ZCode 的插件清单没有客户端 UI 能力，所以这是一个**客户端注入 mod**，不是插件市场里的插件。
+在 ZCode 桌面客户端的输入框里显示“下一句建议”：一轮回复结束后，如果草稿为空，输入框里会出现灰色提示；按 **Tab** 接受，按 **Esc** 忽略（忽略后可用 **Alt+Z** 或 ↺ 按钮找回）。思路参照 DSH 的 [`dsh-plugin-composer-predictions`](https://github.com/boshihaihai/dsh-plugin-composer-predictions)，但 ZCode 的插件清单没有客户端 UI 能力，所以这是一个**客户端注入 mod**，不是插件市场里的插件。
 
 ![输入框幽灵提示演示](docs/demo.png)
 
@@ -205,11 +205,19 @@ python ~/.zcode/zcode-composer-predictions/install.py
 tail -20 ~/.zcode/zcode-composer-predictions/zcp.log
 ```
 
-应出现 `loaded v0.1.5`。也可以直接看版本号：
+应出现 `loaded v0.1.6`。也可以直接看版本号：
 
 ```bash
 grep 'VERSION' ~/.zcode/zcode-composer-predictions/predict_helper.py
 ```
+
+### v0.1.6 的变化
+
+- **误忽略后可以找回建议**：按 Esc、开始打字或清空草稿导致建议消失后，它会留在本地缓存里，可以随时还原——不重新请求模型、不产生费用。
+  - **Alt+Z**：直接还原刚才那条建议；只要没有换会话、也没有出现新的建议，就一直有效；
+  - **↺ 恢复**：忽略后提示条位置会出现一个小按钮，30 秒内点击即可还原；超时只隐藏按钮，Alt+Z 仍然可用。
+  - 还原条件是输入框为空、且仍是同一会话；按 Tab 接受后不再缓存，换会话或新建议出现会作废旧缓存。
+- 本版只改 `overlay.js`，**部署后不需要重启 ZCode**（overlay 有热更新）。
 
 ### v0.1.5 的变化
 
